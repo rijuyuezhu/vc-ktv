@@ -112,13 +112,20 @@ def _stamp(seconds: float) -> str:
     return f"{value // 6000:02d}:{value // 100 % 60:02d}.{value % 100:02d}"
 
 
-PROVIDER_BOUNDARY_TOLERANCE = 10
+PROVIDER_BOUNDARY_TOLERANCE = 5
 PROVIDER_LINE_MAX_SECONDS = 8
 
 
 def offset_timeline(timed_lrc: str, offset_ms: int, duration: float) -> str:
     """Clip minor boundary differences without shifting or stretching the song."""
-    records = parse_lrc(timed_lrc)
+    # Canonical provider LRC has one line per timestamp. Keep input order
+    # here because parse_lrc sorts timestamps.
+    records = [
+        row
+        for line in timed_lrc.splitlines()
+        if line.strip()
+        for row in parse_lrc(line)
+    ]
     if len(records) < 2 or any(row["units"] for row in records):
         raise ValueError("来源需要至少两行逐句时间轴")
     offset = offset_ms / 1000
@@ -126,10 +133,16 @@ def offset_timeline(timed_lrc: str, offset_ms: int, duration: float) -> str:
     if any(b <= a for a, b in zip(times, times[1:], strict=False)):
         raise ValueError("来源 LRC 时间戳重复或倒退")
     if (
-        times[0] < -PROVIDER_BOUNDARY_TOLERANCE
+        duration <= 0
+        or times[0] < -PROVIDER_BOUNDARY_TOLERANCE
         or times[-1] > duration + PROVIDER_BOUNDARY_TOLERANCE
     ):
         raise ValueError("来源 LRC 时间轴超出视频边界；请检查翻唱版本和偏移")
+    # Output uses centiseconds. Check boundaries at that precision as well
+    # so rounding cannot produce a line exactly at or beyond media end.
+    times = [round(t * 100) / 100 for t in times]
+    if any(b <= a for a, b in zip(times, times[1:], strict=False)):
+        raise ValueError("来源 LRC 时间戳重复或倒退")
     clipped = []
     for i, (t, row) in enumerate(zip(times, records, strict=True)):
         if t >= duration:
