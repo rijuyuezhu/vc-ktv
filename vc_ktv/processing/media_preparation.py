@@ -11,7 +11,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from vc_ktv.lyrics.timed_lyrics import PROVIDER_LINE_MAX_SECONDS, offset_timeline
+from vc_ktv.lyrics.timed_lyrics import intervals_lrc, provider_intervals
 from vc_ktv.pipeline import (
     Line,
     RenderOptions,
@@ -25,7 +25,6 @@ from vc_ktv.pipeline import (
     write_bundle,
 )
 from vc_ktv.processing.bitrate import fits_budget, measure, read_source_profile
-from vc_ktv.rendering.karaoke import parse_lrc
 from vc_ktv.rendering.subtitle_styles import DEFAULT_PRESET, StylePreset, preset_style
 from vc_ktv.sources.bilibili_media import QUALITY_HEIGHTS, public_media_download
 
@@ -419,7 +418,8 @@ def render_provider_video(
 ) -> dict:
     """Render explicitly chosen line timestamps, without loading GPU models."""
     archive.mkdir(exist_ok=True, parents=True)
-    shifted = offset_timeline(timed_lrc, offset_ms, duration)
+    rows = provider_intervals(timed_lrc, offset_ms, duration)
+    shifted = intervals_lrc(rows)
     (archive / "aligned.lrc").write_text(shifted, encoding="utf-8")
     (archive / "provider_timing.json").write_text(
         json.dumps(
@@ -437,13 +437,8 @@ def render_provider_video(
         encoding="utf-8",
     )
     # The provider gives line starts only; synthesize an evenly timed sweep.
-    rows = parse_lrc(shifted)
     lines = []
-    for i, row in enumerate(rows):
-        start = row["start"]
-        next_start = rows[i + 1]["start"] if i + 1 < len(rows) else duration
-        end = min(next_start, start + PROVIDER_LINE_MAX_SECONDS)
-        text = row["text"]
+    for i, (start, end, text) in enumerate(rows):
         lines.append(
             Line(
                 id=f"provider-{i}",

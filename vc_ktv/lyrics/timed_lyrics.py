@@ -112,11 +112,13 @@ def _stamp(seconds: float) -> str:
     return f"{value // 6000:02d}:{value // 100 % 60:02d}.{value % 100:02d}"
 
 
-PROVIDER_BOUNDARY_TOLERANCE = 5
+PROVIDER_BOUNDARY_TOLERANCE = 10
 PROVIDER_LINE_MAX_SECONDS = 8
 
 
-def offset_timeline(timed_lrc: str, offset_ms: int, duration: float) -> str:
+def provider_intervals(
+    timed_lrc: str, offset_ms: int, duration: float
+) -> list[tuple[float, float, str]]:
     """Clip minor boundary differences without shifting or stretching the song."""
     # Canonical provider LRC has one line per timestamp. Keep input order
     # here because parse_lrc sorts timestamps.
@@ -147,16 +149,19 @@ def offset_timeline(timed_lrc: str, offset_ms: int, duration: float) -> str:
     for i, (t, row) in enumerate(zip(times, records, strict=True)):
         if t >= duration:
             break
-        if t < 0:
-            # Retain only the line whose estimated singing interval overlaps
-            # the start; do not collapse multiple clipped lines onto zero.
-            if (
-                i + 1 == len(times)
-                or min(times[i + 1], t + PROVIDER_LINE_MAX_SECONDS) <= 0
-            ):
-                continue
-            t = 0
-        clipped.append(f"[{_stamp(t)}]{row['text']}")
+        next_start = times[i + 1] if i + 1 < len(times) else duration
+        end = min(next_start, t + PROVIDER_LINE_MAX_SECONDS, duration)
+        if end <= 0 or (t < 0 and i + 1 == len(times)):
+            continue
+        clipped.append((max(0.0, t), end, row["text"]))
     if not clipped:
         raise ValueError("来源 LRC 时间轴超出视频边界；请检查翻唱版本和偏移")
-    return "\n".join(clipped)
+    return clipped
+
+
+def intervals_lrc(intervals: list[tuple[float, float, str]]) -> str:
+    return "\n".join(f"[{_stamp(start)}]{text}" for start, _, text in intervals)
+
+
+def offset_timeline(timed_lrc: str, offset_ms: int, duration: float) -> str:
+    return intervals_lrc(provider_intervals(timed_lrc, offset_ms, duration))
