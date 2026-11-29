@@ -56,9 +56,9 @@ def test_reject_untrustworthy_provider_timing(raw):
 def test_reject_clipped_version_or_time_warp():
     timed = provider_timeline(RAW, TEXT)
     with pytest.raises(ValueError, match="超出视频"):
-        offset_timeline(timed, -6000, 60)
+        offset_timeline(timed, -15001, 60)
     with pytest.raises(ValueError, match="超出视频"):
-        offset_timeline(timed, 55_000, 60)
+        offset_timeline(timed, 60_001, 60)
     with pytest.raises(ValueError, match="超出视频"):
         offset_timeline(timed, 70_000, 60)
     assert offset_timeline(
@@ -188,11 +188,14 @@ def test_guest_provider_choice_signed_and_default_unchanged(tmp_path):
             == 403
         )
         assert (
-            guest.post(route, json={**payload, "offset_ms": -8000}).status_code == 400
+            guest.post(route, json={**payload, "offset_ms": -16000}).status_code == 400
         )
         assert (
             guest.post(route, json={**payload, "timing_ticket": "invalid"}).status_code
             == 403
+        )
+        assert (
+            guest.post(route, json={**payload, "offset_ms": -8000}).status_code == 200
         )
         assert guest.post(route, json=payload).status_code == 200
         stored = app.state.store.rows(
@@ -386,9 +389,9 @@ def test_long_instrumental_intro_is_not_retimed_without_explicit_offset():
     canonical = provider_timeline(original, TEXT)
     assert canonical == original
     assert offset_timeline(canonical, -30_000, 150).startswith("[01:00.00]")
-    # A video cut to 80s cannot take this source as-is.
+    # A video cut more than ten seconds before the last line is rejected.
     with pytest.raises(ValueError, match="超出视频"):
-        offset_timeline(canonical, 0, 80)
+        offset_timeline(canonical, 0, 79)
 
 
 def test_lrclib_prefers_synced_over_plain_when_available(monkeypatch):
@@ -429,3 +432,82 @@ def test_lrclib_prefers_synced_over_plain_when_available(monkeypatch):
     assert [x["title"] for x in rows] == ["第一首", "第二首"]
     assert rows[0]["timed_lrc"].startswith("[00:05.00]")
     assert "timed_lrc" not in rows[1]
+
+
+@pytest.mark.parametrize(
+    ("timed", "offset", "duration", "expected"),
+    [
+        ("[00:01.00]A\n[00:20.00]B\n[00:32.00]C", 0, 30, "[00:01.00]A\n[00:20.00]B"),
+        ("[00:01.00]A\n[00:20.00]B\n[00:40.00]C", 0, 30, "[00:01.00]A\n[00:20.00]B"),
+        (
+            "[00:00.00]A\n[00:02.00]B\n[00:07.00]C",
+            -5000,
+            30,
+            "[00:00.00]B\n[00:02.00]C",
+        ),
+        ("[00:01.00]A\n[00:14.00]B", -6000, 30, "[00:00.00]A\n[00:08.00]B"),
+        (
+            "[00:00.00]A\n[00:05.00]B\n[00:10.00]C",
+            -5000,
+            30,
+            "[00:00.00]B\n[00:05.00]C",
+        ),
+        ("[00:01.00]A\n[00:30.00]B", 0, 30, "[00:01.00]A"),
+        ("[00:05.00]A\n[02:38.58]B", -2000, 157, "[00:03.00]A\n[02:36.58]B"),
+        ("[00:01.00]A\n[00:09.99]B", 6, 9.998, "[00:01.01]A"),
+    ],
+)
+def test_minor_boundary_clipping(timed, offset, duration, expected):
+    assert offset_timeline(timed, offset, duration) == expected
+
+
+@pytest.mark.parametrize(
+    ("timed", "offset", "duration"),
+    [
+        ("[00:00.00]A\n[00:20.00]B", -10001, 30),
+        ("[00:01.00]A\n[00:40.01]B", 0, 30),
+        ("[00:30.00]A\n[00:35.00]B", 0, 30),
+        ("[00:00.00]A\n[00:01.00]B", -5000, 30),
+    ],
+)
+def test_reject_large_boundary_mismatch_or_empty_clip(timed, offset, duration):
+    with pytest.raises(ValueError, match="超出视频"):
+        offset_timeline(timed, offset, duration)
+
+
+def test_offset_timeline_rejects_descending_timestamps():
+    with pytest.raises(ValueError, match="倒退"):
+        offset_timeline("[00:02.00]A\n[00:01.00]B", 0, 10)
+
+
+def test_clipped_opening_line_preserves_estimated_end():
+    from vc_ktv.lyrics.timed_lyrics import provider_intervals
+
+    assert provider_intervals("[00:01.00]A\n[00:14.00]B", -6000, 30) == [
+        (0.0, 3.0, "A"),
+        (8.0, 16.0, "B"),
+    ]
+
+
+def test_clipped_opening_line_render_keeps_original_end(tmp_path):
+    from vc_ktv.processing.media_preparation import render_provider_video
+
+    archive = tmp_path / "archive"
+    render_provider_video(
+        tmp_path / "source.mp4",
+        "[00:00.00]A\n[00:05.00]B\n[00:20.00]C",
+        -10000,
+        tmp_path / "unused.mp4",
+        archive,
+        30,
+        burn_subtitles=False,
+    )
+    timeline = json.loads(
+        (archive / "provider_subtitles" / "timeline.json").read_text()
+    )
+    assert [
+        (line["text"], line["start"], line["end"]) for line in timeline["lines"]
+    ] == [
+        ("B", 0.0, 3.0),
+        ("C", 10.0, 18.0),
+    ]

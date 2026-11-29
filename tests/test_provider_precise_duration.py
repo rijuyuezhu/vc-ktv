@@ -110,6 +110,13 @@ def test_actual_out_of_range_lrc_is_still_rejected(tmp_path, monkeypatch):
     store, song_id, source, actual = setup_song(tmp_path, duration=2.85)
     assert actual < 3.0
 
+    with store.lock:
+        store.db.execute(
+            "UPDATE songs SET provider_lrc=? WHERE id=?",
+            ("[00:01.00]第一句歌词\n[00:14.00]最后一句歌词", song_id),
+        )
+        store.db.commit()
+
     def render(src, timed, offset, destination, archive, duration, **kwargs):
         offset_timeline(timed, offset, duration)
         pytest.fail("Invalid provider timing must not render output")
@@ -151,3 +158,18 @@ def test_fractional_tail_renders_real_burned_video(tmp_path, monkeypatch):
     archive = next((store.media / f"{song_id}-auto-alignment").glob("attempt-*"))
     aligned = (archive / "aligned.lrc").read_text()
     assert "[00:03.00]最后一句歌词" in aligned
+
+
+def test_minor_tail_clipping_renders_real_video(tmp_path, monkeypatch):
+    store, song_id, source, actual = setup_song(tmp_path, duration=2.85)
+    assert actual < 3.0
+    monkeypatch.setattr(preparation, "prepare_tv_source", lambda *a, **kw: None)
+    worker = preparation.AutoPrep(store, probe_media, gpu_alignment=False)
+    worker.prepare_subtitles(worker.claim("fast"))
+    row = store.db.execute(
+        "SELECT prep_state,media_file,prep_error FROM songs WHERE id=?", (song_id,)
+    ).fetchone()
+    assert row["prep_state"] == "done", row["prep_error"]
+    assert (store.media / row["media_file"]).is_file()
+    archive = next((store.media / f"{song_id}-auto-alignment").glob("attempt-*"))
+    assert (archive / "aligned.lrc").read_text() == "[00:01.00]第一句歌词"

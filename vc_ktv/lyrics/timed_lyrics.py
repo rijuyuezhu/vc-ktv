@@ -112,17 +112,56 @@ def _stamp(seconds: float) -> str:
     return f"{value // 6000:02d}:{value // 100 % 60:02d}.{value % 100:02d}"
 
 
-def offset_timeline(timed_lrc: str, offset_ms: int, duration: float) -> str:
-    """Reject clip/version mismatch outside source media; no silent clamp."""
-    records = parse_lrc(timed_lrc)
+PROVIDER_BOUNDARY_TOLERANCE = 10
+PROVIDER_LINE_MAX_SECONDS = 8
+
+
+def provider_intervals(
+    timed_lrc: str, offset_ms: int, duration: float
+) -> list[tuple[float, float, str]]:
+    """Clip minor boundary differences without shifting or stretching the song."""
+    # Canonical provider LRC has one line per timestamp. Keep input order
+    # here because parse_lrc sorts timestamps.
+    records = [
+        row
+        for line in timed_lrc.splitlines()
+        if line.strip()
+        for row in parse_lrc(line)
+    ]
     if len(records) < 2 or any(row["units"] for row in records):
         raise ValueError("来源需要至少两行逐句时间轴")
     offset = offset_ms / 1000
     times = [row["start"] + offset for row in records]
-    if any(t < 0 or t >= duration for t in times):
-        raise ValueError("来源 LRC 时间轴超出视频边界；请检查翻唱版本和偏移")
     if any(b <= a for a, b in zip(times, times[1:], strict=False)):
         raise ValueError("来源 LRC 时间戳重复或倒退")
-    return "\n".join(
-        f"[{_stamp(t)}]{row['text']}" for t, row in zip(times, records, strict=False)
-    )
+    if (
+        duration <= 0
+        or times[0] < -PROVIDER_BOUNDARY_TOLERANCE
+        or times[-1] > duration + PROVIDER_BOUNDARY_TOLERANCE
+    ):
+        raise ValueError("来源 LRC 时间轴超出视频边界；请检查翻唱版本和偏移")
+    # Output uses centiseconds. Check boundaries at that precision as well
+    # so rounding cannot produce a line exactly at or beyond media end.
+    times = [round(t * 100) / 100 for t in times]
+    if any(b <= a for a, b in zip(times, times[1:], strict=False)):
+        raise ValueError("来源 LRC 时间戳重复或倒退")
+    clipped = []
+    for i, (t, row) in enumerate(zip(times, records, strict=True)):
+        if t >= duration:
+            break
+        next_start = times[i + 1] if i + 1 < len(times) else duration
+        end = min(next_start, t + PROVIDER_LINE_MAX_SECONDS, duration)
+        if end <= 0 or (t < 0 and i + 1 == len(times)):
+            continue
+        clipped.append((max(0.0, t), end, row["text"]))
+    if not clipped:
+        raise ValueError("来源 LRC 时间轴超出视频边界；请检查翻唱版本和偏移")
+    return clipped
+
+
+def intervals_lrc(intervals: list[tuple[float, float, str]]) -> str:
+    return "\n".join(f"[{_stamp(start)}]{text}" for start, _, text in intervals)
+
+
+def offset_timeline(timed_lrc: str, offset_ms: int, duration: float) -> str:
+    return intervals_lrc(provider_intervals(timed_lrc, offset_ms, duration))
