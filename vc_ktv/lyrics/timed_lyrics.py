@@ -112,17 +112,38 @@ def _stamp(seconds: float) -> str:
     return f"{value // 6000:02d}:{value // 100 % 60:02d}.{value % 100:02d}"
 
 
+PROVIDER_BOUNDARY_TOLERANCE = 10
+PROVIDER_LINE_MAX_SECONDS = 8
+
+
 def offset_timeline(timed_lrc: str, offset_ms: int, duration: float) -> str:
-    """Reject clip/version mismatch outside source media; no silent clamp."""
+    """Clip minor boundary differences without shifting or stretching the song."""
     records = parse_lrc(timed_lrc)
     if len(records) < 2 or any(row["units"] for row in records):
         raise ValueError("来源需要至少两行逐句时间轴")
     offset = offset_ms / 1000
     times = [row["start"] + offset for row in records]
-    if any(t < 0 or t >= duration for t in times):
-        raise ValueError("来源 LRC 时间轴超出视频边界；请检查翻唱版本和偏移")
     if any(b <= a for a, b in zip(times, times[1:], strict=False)):
         raise ValueError("来源 LRC 时间戳重复或倒退")
-    return "\n".join(
-        f"[{_stamp(t)}]{row['text']}" for t, row in zip(times, records, strict=False)
-    )
+    if (
+        times[0] < -PROVIDER_BOUNDARY_TOLERANCE
+        or times[-1] > duration + PROVIDER_BOUNDARY_TOLERANCE
+    ):
+        raise ValueError("来源 LRC 时间轴超出视频边界；请检查翻唱版本和偏移")
+    clipped = []
+    for i, (t, row) in enumerate(zip(times, records, strict=True)):
+        if t >= duration:
+            break
+        if t < 0:
+            # Retain only the line whose estimated singing interval overlaps
+            # the start; do not collapse multiple clipped lines onto zero.
+            if (
+                i + 1 == len(times)
+                or min(times[i + 1], t + PROVIDER_LINE_MAX_SECONDS) <= 0
+            ):
+                continue
+            t = 0
+        clipped.append(f"[{_stamp(t)}]{row['text']}")
+    if not clipped:
+        raise ValueError("来源 LRC 时间轴超出视频边界；请检查翻唱版本和偏移")
+    return "\n".join(clipped)

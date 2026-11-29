@@ -11,7 +11,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from vc_ktv.lyrics.timed_lyrics import offset_timeline
+from vc_ktv.lyrics.timed_lyrics import PROVIDER_LINE_MAX_SECONDS, offset_timeline
 from vc_ktv.pipeline import (
     Line,
     RenderOptions,
@@ -442,7 +442,7 @@ def render_provider_video(
     for i, row in enumerate(rows):
         start = row["start"]
         next_start = rows[i + 1]["start"] if i + 1 < len(rows) else duration
-        end = min(next_start, start + 8)
+        end = min(next_start, start + PROVIDER_LINE_MAX_SECONDS)
         text = row["text"]
         lines.append(
             Line(
