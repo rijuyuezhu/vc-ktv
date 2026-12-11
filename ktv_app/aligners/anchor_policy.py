@@ -95,8 +95,10 @@ def _spurious_intro_word(line, native, matches, previous):
     )
 
 
-def clean_tifa(timeline, asr_matches=None, *, terminal_audio=False):
-    """Quarantine impossible spans while preserving valid terminal sustains."""
+def clean_tifa(
+    timeline, asr_matches=None, *, terminal_audio=False, window_seconds=None
+):
+    """Quarantine impossible spans while preserving valid sustains and short windows."""
     result = timeline.model_copy(deep=True)
     rate = lyric_rate(result)
     rejected = []
@@ -122,7 +124,7 @@ def clean_tifa(timeline, asr_matches=None, *, terminal_audio=False):
         if a is not None and b is not None:
             if b - a < max(0.3 if chars >= 3 else 0.16, chars * max(0.06, rate * 0.25)):
                 reason = "collapsed_sentence"
-            elif b - a > max(12, chars * 1.1 + 3) and not (
+            elif b - a > max(12, chars * 1.1 + 3, window_seconds or 0) and not (
                 terminal_audio
                 and i == len(result.lines) - 1
                 and len(native) == len(line.units)

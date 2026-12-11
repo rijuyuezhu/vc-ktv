@@ -113,3 +113,59 @@ def test_failed_short_window_location_does_not_invent_timestamps(tmp_path, monke
             Settings(),
             tmp_path,
         )
+
+
+def test_slow_phrase_retains_native_words_in_short_asr_windows(tmp_path, monkeypatch):
+    import ktv_app.aligners.asr_timing as module
+
+    monkeypatch.setattr(module, "crop", lambda *args: None)
+    spans = [(1, 4), (4, 8), (8, 12), (12, 15)]
+    native = Timeline(
+        duration=30,
+        lines=[
+            Line(
+                id="slow",
+                text="甲乙丙丁",
+                units=[
+                    Unit(
+                        id=f"u{i}",
+                        text=char,
+                        source_start=i,
+                        source_end=i + 1,
+                        start=start,
+                        end=end,
+                        timing_source="model",
+                    )
+                    for i, (char, (start, end)) in enumerate(zip("甲乙丙丁", spans))
+                ],
+            )
+        ],
+    )
+    monkeypatch.setattr(
+        module.TIFAAdapter,
+        "align_many",
+        lambda self, jobs, duration, work: {job["id"]: native for job in jobs},
+    )
+    result = time_asr_chunks(
+        "audio.wav",
+        dict(
+            chunks=[
+                dict(
+                    start=0,
+                    end=16,
+                    core_start=0,
+                    core_end=16,
+                    text="甲乙丙丁",
+                    language="Chinese",
+                    pass_index=p,
+                )
+                for p in (0, 1)
+            ],
+            duration=30,
+            asr_elapsed=1,
+        ),
+        Settings(),
+        tmp_path,
+    )
+    assert [(t["start"], t["end"]) for t in result["tokens"]] == spans
+    assert result["tokens"] == result["verification_tokens"]

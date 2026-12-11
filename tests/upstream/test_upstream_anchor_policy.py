@@ -495,3 +495,36 @@ def test_spurious_intro_salvage_does_not_trust_stretched_suffix():
     assert clean.diagnostics["quarantined_native"][0]["reason"] == (
         "within_sentence_conflict_or_long_pause"
     )
+
+
+def test_short_window_allowance_preserves_word_and_sentence_checks():
+    line = Line(
+        id="slow",
+        text="甲乙丙丁",
+        units=[
+            unit(char, i, start, end)
+            for i, (char, (start, end)) in enumerate(
+                zip("甲乙丙丁", [(1, 4), (4, 8), (8, 12), (12, 15)])
+            )
+        ],
+    )
+    source = timeline([line])
+    assert clean_tifa(source).lines[0].start is None
+    assert clean_tifa(source, window_seconds=13).lines[0].start is None
+    cleaned = clean_tifa(source, window_seconds=16)
+    assert [(u.start, u.end) for u in cleaned.lines[0].units] == [
+        (1, 4),
+        (4, 8),
+        (8, 12),
+        (12, 15),
+    ]
+    assert not cleaned.diagnostics["quarantined_native"]
+
+    invalid = source.model_copy(deep=True)
+    invalid.lines[0].units[0].end = 10
+    invalid.lines[0].units[1].start = 10
+    invalid.lines[0].units[1].end = 11
+    invalid.lines[0].units[2].start = 11
+    rejected = clean_tifa(invalid, window_seconds=16)
+    assert rejected.lines[0].start is None
+    assert rejected.diagnostics["quarantined_native"][0]["reason"] == "stretched_word"
