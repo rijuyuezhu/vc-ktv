@@ -1,9 +1,10 @@
 import json
+import unicodedata
 from pathlib import Path
 
 from .completion import remove_estimates
 from .font_support import font_diagnostics
-from .timeline import Style, Timeline, canonical
+from .timeline import Style, Timeline
 
 
 def clock(seconds, lrc=False):
@@ -80,14 +81,19 @@ def karaoke(line, event_start, style=None, event_end=None, warnings=None):
     return "".join(result)
 
 
+def lyric_weight(text):
+    """Count normalized lyric characters without case-fold expansion."""
+    return sum(char.isalnum() for char in unicodedata.normalize("NFKC", text))
+
+
 def sweep_midpoint(line):
     """Time when half the lyric characters have swept, excluding inter-word pauses."""
-    target = len(canonical(line.text)) / 2
+    target = lyric_weight(line.text) / 2
     for unit in line.units:
         if unit.start is None:
             continue
-        before = len(canonical(line.text[: unit.source_start]))
-        weight = len(canonical(line.text[unit.source_start : unit.source_end]))
+        before = lyric_weight(line.text[: unit.source_start])
+        weight = lyric_weight(line.text[unit.source_start : unit.source_end])
         if weight and before <= target <= before + weight:
             return unit.start + (unit.end - unit.start) * (target - before) / weight
     return (line.start + line.end) / 2
@@ -95,57 +101,53 @@ def sweep_midpoint(line):
 
 def display_windows(timeline, style):
     active = [
-        (i, l)
-        for i, l in enumerate(timeline.lines)
-        if l.start is not None and l.units and l.display_kind != "review"
+        line
+        for line in timeline.lines
+        if line.start is not None and line.units and line.display_kind != "review"
     ]
+    midpoints = [sweep_midpoint(line) for line in active]
     result = {}
     if style.mode == "double":
         starts = []
-        for j, (i, line) in enumerate(active):
+        for j, line in enumerate(active):
             start = (
-                max(0, active[0][1].start - style.lead)
+                max(0, active[0].start - style.lead)
                 if j < 2
-                else max(0, min(line.start, sweep_midpoint(active[j - 1][1])))
+                else max(0, min(line.start, midpoints[j - 1]))
             )
-            if j and line.start - active[j - 1][1].end > 4:
+            if j and line.start - active[j - 1].end > 4:
                 start = max(start, line.start - 2)
             starts.append(start)
-        for j, (i, line) in enumerate(active):
+        for j, line in enumerate(active):
             end = (
                 starts[j + 2]
                 if j + 2 < len(active)
                 else (
-                    max(line.end, sweep_midpoint(active[j + 1][1]))
+                    max(line.end, midpoints[j + 1])
                     if j + 1 < len(active)
                     else line.end + style.tail
                 )
             )
-            if j + 1 < len(active) and active[j + 1][1].start - line.end > 4:
+            if j + 1 < len(active) and active[j + 1].start - line.end > 4:
                 end = min(end, line.end + max(0.5, style.tail))
-            if (
-                j + 2 < len(active)
-                and active[j + 2][1].start - active[j + 1][1].end > 4
-            ):
-                end = min(
-                    end, max(line.end, active[j + 1][1].end) + max(0.5, style.tail)
-                )
+            if j + 2 < len(active) and active[j + 2].start - active[j + 1].end > 4:
+                end = min(end, max(line.end, active[j + 1].end) + max(0.5, style.tail))
             result[line.id] = {
                 "start": starts[j],
                 "end": min(timeline.duration, end),
                 "slot": j % 2,
                 "sweep_start": line.start,
                 "sweep_end": line.end,
-                "midpoint": sweep_midpoint(line),
+                "midpoint": midpoints[j],
             }
     else:
         cursor = 0
-        for j, (i, line) in enumerate(active):
+        for j, line in enumerate(active):
             start = max(cursor, max(0, line.start - style.lead))
             end = min(
                 timeline.duration,
                 line.end + style.tail,
-                active[j + 1][1].start if j + 1 < len(active) else timeline.duration,
+                active[j + 1].start if j + 1 < len(active) else timeline.duration,
             )
             result[line.id] = {
                 "start": start,
@@ -153,7 +155,7 @@ def display_windows(timeline, style):
                 "slot": 0,
                 "sweep_start": line.start,
                 "sweep_end": line.end,
-                "midpoint": sweep_midpoint(line),
+                "midpoint": midpoints[j],
             }
             cursor = end
     for line in timeline.lines:
